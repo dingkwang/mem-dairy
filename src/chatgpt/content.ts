@@ -9,8 +9,9 @@ import { OPENMEMORY_PROMPTS } from '../utils/llm_prompts';
 import { SITE_CONFIG } from '../utils/site_config';
 import { getBrowser, sendExtensionEvent } from '../utils/util_functions';
 import { OPENMEMORY_UI } from '../utils/util_positioning';
+import { LocalMemory } from '../utils/local_memory';
 
-export {};
+export { };
 
 let isProcessingMem0: boolean = false;
 
@@ -36,72 +37,7 @@ let currentModalSourceButtonId: string | null = null;
 
 const chatgptSearch = createOrchestrator({
   fetch: async function (query: string, opts: { signal?: AbortSignal }) {
-    const data = await new Promise<SearchStorage>(resolve => {
-      chrome.storage.sync.get(
-        [
-          StorageKey.API_KEY,
-          StorageKey.USER_ID_CAMEL,
-          StorageKey.ACCESS_TOKEN,
-          StorageKey.SELECTED_ORG,
-          StorageKey.SELECTED_PROJECT,
-          StorageKey.USER_ID,
-          StorageKey.SIMILARITY_THRESHOLD,
-          StorageKey.TOP_K,
-        ],
-        function (items) {
-          resolve(items as SearchStorage);
-        }
-      );
-    });
-
-    const apiKey = data[StorageKey.API_KEY];
-    const accessToken = data[StorageKey.ACCESS_TOKEN];
-    if (!apiKey && !accessToken) {
-      return [];
-    }
-
-    const authHeader = accessToken ? `Bearer ${accessToken}` : `Token ${apiKey}`;
-    const userId =
-      data[StorageKey.USER_ID_CAMEL] || data[StorageKey.USER_ID] || 'chrome-extension-user';
-    const threshold =
-      data[StorageKey.SIMILARITY_THRESHOLD] !== undefined
-        ? data[StorageKey.SIMILARITY_THRESHOLD]
-        : 0.1;
-    const topK = data[StorageKey.TOP_K] !== undefined ? data[StorageKey.TOP_K] : 10;
-
-    const optionalParams: OptionalApiParams = {};
-    if (data[StorageKey.SELECTED_ORG]) {
-      optionalParams.org_id = data[StorageKey.SELECTED_ORG];
-    }
-    if (data[StorageKey.SELECTED_PROJECT]) {
-      optionalParams.project_id = data[StorageKey.SELECTED_PROJECT];
-    }
-
-    const payload = {
-      query,
-      filters: { user_id: userId },
-      rerank: true,
-      threshold: threshold,
-      top_k: topK,
-      filter_memories: false,
-      source: 'OPENMEMORY_CHROME_EXTENSION',
-      ...optionalParams,
-    };
-
-    const res = await fetch('https://api.mem0.ai/v2/memories/search/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: authHeader,
-      },
-      body: JSON.stringify(payload),
-      signal: opts && opts.signal,
-    });
-
-    if (!res.ok) {
-      throw new Error(`API request failed with status ${res.status}`);
-    }
-    return await res.json();
+    return await LocalMemory.search(query);
   },
 
   // Don't render on prefetch. When modal is open, update it.
@@ -1183,7 +1119,7 @@ function getContentWithoutMemories(message?: string): string {
     message &&
     (!content ||
       content.trim() ===
-        '<p data-placeholder="Ask anything" class="placeholder"><br class="ProseMirror-trailingBreak"></p>')
+      '<p data-placeholder="Ask anything" class="placeholder"><br class="ProseMirror-trailingBreak"></p>')
   ) {
     content = message;
   }
@@ -1330,27 +1266,9 @@ function captureAndStoreMemory(): void {
         optionalParams.project_id = items[StorageKey.SELECTED_PROJECT];
       }
 
-      // Send memory to mem0 API asynchronously without waiting for response
-      const storagePayload = {
-        messages: messages,
-        user_id: userId,
-        infer: true,
-        metadata: {
-          provider: 'ChatGPT',
-        },
-        source: 'OPENMEMORY_CHROME_EXTENSION',
-        ...optionalParams,
-      };
-
-      fetch('https://api.mem0.ai/v1/memories/', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: authHeader,
-        },
-        body: JSON.stringify(storagePayload),
-      }).catch(error => {
-        console.error('Error saving memory:', error);
+      // Save memory locally
+      LocalMemory.add(message).catch(error => {
+        console.error('Error saving memory locally:', error);
       });
     }
   );
@@ -1402,11 +1320,11 @@ async function handleMem0Modal(sourceButtonId: string | null = null): Promise<vo
     );
   });
 
-  // If no API key and no access token, show login popup
-  if (!loginData[StorageKey.API_KEY] && !loginData[StorageKey.ACCESS_TOKEN]) {
-    showLoginPopup();
-    return;
-  }
+  // Auth check removed for local storage
+  // if (!loginData[StorageKey.API_KEY] && !loginData[StorageKey.ACCESS_TOKEN]) {
+  //   showLoginPopup();
+  //   return;
+  // }
 
   const mem0Button = document.querySelector('#mem0-icon-button') as HTMLElement;
 
@@ -1690,18 +1608,18 @@ function setupAutoInjectPrefetch() {
     existingHostSelector: '#mem0-icon-button',
     editorSelector:
       typeof SITE_CONFIG !== 'undefined' &&
-      SITE_CONFIG.chatgpt &&
-      SITE_CONFIG.chatgpt.editorSelector
+        SITE_CONFIG.chatgpt &&
+        SITE_CONFIG.chatgpt.editorSelector
         ? SITE_CONFIG.chatgpt.editorSelector
         : 'textarea, [contenteditable="true"], input[type="text"]',
     deriveAnchor:
       typeof SITE_CONFIG !== 'undefined' &&
-      SITE_CONFIG.chatgpt &&
-      typeof SITE_CONFIG.chatgpt.deriveAnchor === 'function'
+        SITE_CONFIG.chatgpt &&
+        typeof SITE_CONFIG.chatgpt.deriveAnchor === 'function'
         ? SITE_CONFIG.chatgpt.deriveAnchor
         : function (editor) {
-            return editor.closest('form') || editor.parentElement;
-          },
+          return editor.closest('form') || editor.parentElement;
+        },
     placement:
       typeof SITE_CONFIG !== 'undefined' && SITE_CONFIG.chatgpt && SITE_CONFIG.chatgpt.placement
         ? SITE_CONFIG.chatgpt.placement
@@ -1926,15 +1844,15 @@ function hookBackgroundSearchTyping() {
   }
 
   if (inputElement.dataset.mem0BackgroundHooked) {
-    return; 
+    return;
   }
 
-  inputElement.dataset.mem0BackgroundHooked = 'true'; 
+  inputElement.dataset.mem0BackgroundHooked = 'true';
 
   if (!chatgptBackgroundSearchHandler) {
     chatgptBackgroundSearchHandler = function () {
       const text = getInputValue() || '';
-      console.log("Background search for:", text); 
+      console.log("Background search for:", text);
       chatgptSearch.setText(text);
     };
   }
@@ -2127,31 +2045,10 @@ function sendMemoriesToMem0(memories: Array<{ role: string; content: string }>):
             optionalParams.project_id = items[StorageKey.SELECTED_PROJECT];
           }
 
-          fetch('https://api.mem0.ai/v1/memories/', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: authHeader,
-            },
-            body: JSON.stringify({
-              messages: memories,
-              user_id: userId,
-              infer: true,
-              metadata: {
-                provider: 'ChatGPT',
-              },
-              source: 'OPENMEMORY_CHROME_EXTENSION',
-              ...optionalParams,
-            }),
-          })
-            .then(response => {
-              if (!response.ok) {
-                reject(`Failed to add memories: ${response.status}`);
-              } else {
-                resolve();
-              }
-            })
-            .catch(error => reject(`Error sending memories to Mem0: ${error}`));
+          // Save each memory locally
+          Promise.all(memories.map(m => LocalMemory.add(m.content)))
+            .then(() => resolve())
+            .catch(error => reject(`Error saving memories locally: ${error}`));
         } else {
           reject('API Key/Access Token not set');
         }
@@ -2247,31 +2144,9 @@ function sendMemoryToMem0(
             optionalParams.project_id = items[StorageKey.SELECTED_PROJECT];
           }
 
-          fetch('https://api.mem0.ai/v1/memories/', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: authHeader,
-            },
-            body: JSON.stringify({
-              messages: [{ content: memory.content, role: MessageRole.User }],
-              user_id: userId,
-              infer: infer,
-              metadata: {
-                provider: 'ChatGPT',
-              },
-              source: 'OPENMEMORY_CHROME_EXTENSION',
-              ...optionalParams,
-            }),
-          })
-            .then(response => {
-              if (!response.ok) {
-                reject(`Failed to add memory: ${response.status}`);
-              } else {
-                resolve();
-              }
-            })
-            .catch(error => reject(`Error sending memory to Mem0: ${error}`));
+          LocalMemory.add(memory.content)
+            .then(() => resolve())
+            .catch(error => reject(`Error saving memory locally: ${error}`));
         } else {
           reject('API Key/Access Token not set');
         }

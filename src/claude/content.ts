@@ -9,6 +9,7 @@ import { OPENMEMORY_PROMPTS } from '../utils/llm_prompts';
 import { SITE_CONFIG } from '../utils/site_config';
 import { getBrowser, sendExtensionEvent } from '../utils/util_functions';
 import { OPENMEMORY_UI, type Placement } from '../utils/util_positioning';
+import { LocalMemory } from '../utils/local_memory';
 
 // Chrome runtime types
 interface ChromeRuntimeLastError {
@@ -23,7 +24,7 @@ interface ChromeRuntime extends ChromeRuntimeWithLastError {
   // Add other chrome.runtime properties as needed
 }
 
-export {};
+export { };
 
 // Global variables to store all memories
 let allMemories: string[] = [];
@@ -40,82 +41,7 @@ let currentModalSourceButtonId: string | null = null;
 
 const claudeSearch = createOrchestrator({
   fetch: async function (query: string, opts: { signal?: AbortSignal }) {
-    const data = await new Promise<SearchStorage>(resolve => {
-      chrome.storage.sync.get(
-        [
-          StorageKey.API_KEY,
-          StorageKey.USER_ID_CAMEL,
-          StorageKey.ACCESS_TOKEN,
-          StorageKey.SELECTED_ORG,
-          StorageKey.SELECTED_PROJECT,
-          StorageKey.USER_ID,
-          StorageKey.SIMILARITY_THRESHOLD,
-          StorageKey.TOP_K,
-        ],
-        function (items) {
-          resolve(items as SearchStorage);
-        }
-      );
-    });
-
-    const apiKey = data[StorageKey.API_KEY];
-    const accessToken = data[StorageKey.ACCESS_TOKEN];
-    if (!apiKey && !accessToken) {
-      return [];
-    }
-
-    const authHeader = accessToken ? `Bearer ${accessToken}` : `Token ${apiKey}`;
-    const userId =
-      data[StorageKey.USER_ID_CAMEL] || data[StorageKey.USER_ID] || 'chrome-extension-user';
-    const threshold =
-      data[StorageKey.SIMILARITY_THRESHOLD] !== undefined
-        ? data[StorageKey.SIMILARITY_THRESHOLD]
-        : 0.1;
-    const topK = data[StorageKey.TOP_K] !== undefined ? data[StorageKey.TOP_K] : 10;
-
-    const optionalParams: OptionalApiParams = {};
-    if (data[StorageKey.SELECTED_ORG]) {
-      optionalParams.org_id = data[StorageKey.SELECTED_ORG];
-    }
-    if (data[StorageKey.SELECTED_PROJECT]) {
-      optionalParams.project_id = data[StorageKey.SELECTED_PROJECT];
-    }
-
-    // Clean query by stripping any appended memory header/content (debounced path)
-    const cleanQuery = (function () {
-      try {
-        const MEM0_PLAIN = OPENMEMORY_PROMPTS.memory_header_plain_regex;
-        return String(query).replace(MEM0_PLAIN, '').trim();
-      } catch (_e) {
-        return query;
-      }
-    })();
-
-    const payload = {
-      query: cleanQuery,
-      filters: { user_id: userId },
-      rerank: true,
-      threshold,
-      top_k: topK,
-      filter_memories: false,
-      source: 'OPENMEMORY_CHROME_EXTENSION',
-      ...optionalParams,
-    };
-
-    const res = await fetch('https://api.mem0.ai/v2/memories/search/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: authHeader,
-      },
-      body: JSON.stringify(payload),
-      signal: opts && opts.signal,
-    });
-
-    if (!res.ok) {
-      throw new Error(`API request failed with status ${res.status}`);
-    }
-    return await res.json();
+    return await LocalMemory.search(query);
   },
 
   onSuccess: function (normQuery: string, responseData: MemorySearchItem[]) {
@@ -2212,14 +2138,14 @@ async function handleMem0Modal(
     const userId = data.userId || data.user_id || 'chrome-extension-user';
     const accessToken = data.access_token;
 
-    if (!apiKey && !accessToken) {
-      // Show login popup instead of error message
-      isProcessingMem0 = false;
-      setButtonLoadingState();
+    // if (!apiKey && !accessToken) {
+    //   // Show login popup instead of error message
+    //   isProcessingMem0 = false;
+    //   setButtonLoadingState();
 
-      showLoginPopup();
-      return;
-    }
+    //   showLoginPopup();
+    //   return;
+    // }
 
     let message = getInputValue();
     console.log('📝 Input message:', message);
@@ -2301,38 +2227,16 @@ async function handleMem0Modal(
         return val || message;
       })();
       console.log("Claude modal search for:", rawInput);
-      console.log("Cache state:", claudeSearch.getState()); 
+      console.log("Cache state:", claudeSearch.getState());
       claudeSearch.runImmediate(rawInput);
     } catch (_) {
       claudeSearch.runImmediate(message);
     }
 
-    // New add memory API call (non-blocking)
-    fetch('https://api.mem0.ai/v1/memories/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: authHeader,
-      },
-      body: JSON.stringify({
-        messages: messages,
-        user_id: userId,
-        infer: true,
-        metadata: {
-          provider: 'Claude',
-        },
-        source: 'OPENMEMORY_CHROME_EXTENSION',
-        ...optionalParams,
-      }),
-    })
-      .then(response => {
-        if (!response.ok) {
-          // Silent failure for background memory addition
-        }
-      })
-      .catch(() => {
-        // Silent failure for background memory addition
-      });
+    // Save memory locally
+    LocalMemory.add(message).catch(() => {
+      // Silent failure for background memory addition
+    });
   } catch {
     if (popup) {
       showPopup(popup, 'Failed to send message to Mem0');
@@ -2393,22 +2297,22 @@ function getInputValue(): string | null {
 let claudeBackgroundSearchHandler: (() => void) | null = null;
 
 function hookClaudeBackgroundSearchTyping() {
-  
+
   const inputElement =
     document.querySelector('div[contenteditable="true"]') ||
     document.querySelector('textarea') ||
     document.querySelector('p[data-placeholder="How can I help you today?"]') ||
     document.querySelector('p[data-placeholder="Reply to Claude..."]');
-  
+
   if (!inputElement) {
     return;
   }
-  
+
   if (inputElement.dataset.claudeBackgroundHooked) {
-    return; 
+    return;
   }
 
-  inputElement.dataset.claudeBackgroundHooked = 'true'; 
+  inputElement.dataset.claudeBackgroundHooked = 'true';
 
   if (!claudeBackgroundSearchHandler) {
     claudeBackgroundSearchHandler = function () {
@@ -2416,8 +2320,8 @@ function hookClaudeBackgroundSearchTyping() {
       try {
         const MEM0_PLAIN = OPENMEMORY_PROMPTS.memory_header_plain_regex;
         text = text.replace(MEM0_PLAIN, '').trim();
-      } catch {}
-      console.log("Claude background search triggered:", text); 
+      } catch { }
+      console.log("Claude background search triggered:", text);
       claudeSearch.setText(text);
     };
   }
@@ -2441,7 +2345,7 @@ async function updateMemoryEnabled() {
 function initializeMem0Integration(): void {
   console.log('🚀 initializeMem0Integration started');
   updateMemoryEnabled();
-  hookClaudeBackgroundSearchTyping(); 
+  hookClaudeBackgroundSearchTyping();
   if (!(OPENMEMORY_UI && OPENMEMORY_UI.mountOnEditorFocus)) {
     // addMem0Button(); // Removed: OPENMEMORY_UI handles icon mounting
   }
@@ -2628,12 +2532,12 @@ function initializeMem0Integration(): void {
             typeof SITE_CONFIG !== 'undefined' && SITE_CONFIG.claude ? SITE_CONFIG.claude : null;
           let placement = hit.placement ||
             (cfg && cfg.placement) || {
-              strategy: 'dock',
-              container: 'form',
-              side: 'bottom',
-              align: 'start',
-              gap: 8,
-            };
+            strategy: 'dock',
+            container: 'form',
+            side: 'bottom',
+            align: 'start',
+            gap: 8,
+          };
           OPENMEMORY_UI.applyPlacement({ container: host, anchor: hit.el, placement: placement });
 
           renderMem0Icon(shadow, host);
@@ -2664,18 +2568,18 @@ function initializeMem0Integration(): void {
       existingHostSelector: '#mem0-icon-button, [id*="mem0"], .mem0-btn',
       editorSelector:
         typeof SITE_CONFIG !== 'undefined' &&
-        SITE_CONFIG.claude &&
-        SITE_CONFIG.claude.editorSelector
+          SITE_CONFIG.claude &&
+          SITE_CONFIG.claude.editorSelector
           ? SITE_CONFIG.claude.editorSelector
           : 'div[contenteditable="true"], textarea, p[data-placeholder], [contenteditable="true"]',
       deriveAnchor:
         typeof SITE_CONFIG !== 'undefined' &&
-        SITE_CONFIG.claude &&
-        typeof SITE_CONFIG.claude.deriveAnchor === 'function'
+          SITE_CONFIG.claude &&
+          typeof SITE_CONFIG.claude.deriveAnchor === 'function'
           ? SITE_CONFIG.claude.deriveAnchor
           : function (editor: Element) {
-              return editor.closest('form') || editor.parentElement;
-            },
+            return editor.closest('form') || editor.parentElement;
+          },
       placement:
         typeof SITE_CONFIG !== 'undefined' && SITE_CONFIG.claude && SITE_CONFIG.claude.placement
           ? SITE_CONFIG.claude.placement
@@ -3132,32 +3036,10 @@ async function captureAndStoreMemory(snapshot: string) {
           optionalParams.project_id = items.selected_project;
         }
 
-        // Send memory to mem0 API asynchronously without waiting for response
-        fetch('https://api.mem0.ai/v1/memories/', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: authHeader,
-          },
-          body: JSON.stringify({
-            messages: contextMessages,
-            user_id: userId,
-            infer: true,
-            metadata: {
-              provider: 'Claude',
-            },
-            source: 'OPENMEMORY_CHROME_EXTENSION',
-            ...optionalParams,
-          }),
-        })
-          .then(response => {
-            if (!response.ok) {
-              // Silent failure for background memory addition
-            }
-          })
-          .catch(() => {
-            // Silent failure for background memory addition
-          });
+        // Save memory locally
+        LocalMemory.add(message).catch(() => {
+          // Silent failure for background memory addition
+        });
       }
     );
   } catch {
@@ -3458,7 +3340,7 @@ function detectNavigation() {
       // Re-initialize conversation history from new DOM
       initializeConversationHistoryFromDOM();
 
-      hookClaudeBackgroundSearchTyping(); 
+      hookClaudeBackgroundSearchTyping();
 
       // Re-add buttons and listeners
       if (!(OPENMEMORY_UI && OPENMEMORY_UI.mountOnEditorFocus)) {
